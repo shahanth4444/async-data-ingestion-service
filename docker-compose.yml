@@ -1,0 +1,116 @@
+version: '3.8'
+
+networks:
+  async_net:
+    driver: bridge
+
+volumes:
+  db_data:
+
+services:
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    hostname: rabbitmq
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    networks:
+      - async_net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  db:
+    image: postgres:13-alpine
+    container_name: postgres_db
+    environment:
+      POSTGRES_DB: processed_data
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks:
+      - async_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 15s
+
+  producer_api:
+    build:
+      context: ./producer-api
+      dockerfile: Dockerfile
+    container_name: producer_api
+    ports:
+      - "8000:8000"
+    environment:
+      MESSAGE_QUEUE_HOST: rabbitmq
+      MESSAGE_QUEUE_PORT: 5672
+      MESSAGE_QUEUE_USER: guest
+      MESSAGE_QUEUE_PASS: guest
+      QUEUE_NAME: data_ingest_queue
+      DLQ_NAME: data_ingest_dlq
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      LOG_LEVEL: INFO
+    networks:
+      - async_net
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: on-failure
+
+  consumer_service:
+    build:
+      context: ./consumer-service
+      dockerfile: Dockerfile
+    container_name: consumer_service
+    ports:
+      - "8001:8001"
+    environment:
+      MESSAGE_QUEUE_HOST: rabbitmq
+      MESSAGE_QUEUE_PORT: 5672
+      MESSAGE_QUEUE_USER: guest
+      MESSAGE_QUEUE_PASS: guest
+      QUEUE_NAME: data_ingest_queue
+      DLQ_NAME: data_ingest_dlq
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: user
+      DB_PASSWORD: password
+      DB_NAME: processed_data
+      MAX_RETRIES: 3
+      RETRY_BASE_DELAY: 1.0
+      CONSUMER_API_HOST: 0.0.0.0
+      CONSUMER_API_PORT: 8001
+      LOG_LEVEL: INFO
+    networks:
+      - async_net
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8001/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: on-failure
